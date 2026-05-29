@@ -1,0 +1,109 @@
+name: Reusable Testing Workflow
+
+# EJERCICIO 1 - Parte 3: Reusable workflows
+# Este workflow reutilizable ejecuta tests para cualquier componente
+
+on:
+  workflow_call:
+    inputs:
+      component:
+        required: true
+        type: string
+        description: "Componente a testear (frontend, backend, infrastructure)"
+      node-version:
+        required: false
+        type: string
+        default: "18"
+        description: "Versión de Node.js a usar"
+      coverage-threshold:
+        required: false
+        type: string
+        default: "70"
+        description: "Umbral mínimo de cobertura"
+    outputs:
+      test-report:
+        description: "URL del reporte de tests"
+        value: ${{ jobs.test.outputs.report-url }}
+      coverage-percentage:
+        description: "Porcentaje de cobertura alcanzado"
+        value: ${{ jobs.test.outputs.coverage }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    # EJERCICIO 2 - Permissions: permisos mínimos específicos
+    permissions:
+      contents: read
+      checks: write
+      pull-requests: write
+    outputs:
+      report-url: ${{ steps.upload-report.outputs.url }}
+      coverage: ${{ steps.coverage.outputs.percentage }}
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4  # EJERCICIO 2 - Version pinning requerido
+
+      - name: Setup Node.js ${{ inputs.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+          cache-dependency-path: ${{ inputs.component }}/package-lock.json
+
+      - name: Install dependencies
+        working-directory: ${{ inputs.component }}
+        run: npm ci
+
+      - name: Run linting
+        working-directory: ${{ inputs.component }}
+        run: npm run lint
+        continue-on-error: true
+
+      - name: Run tests with coverage
+        id: tests
+        working-directory: ${{ inputs.component }}
+        run: npm run test:coverage
+
+      - name: Extract coverage percentage
+        id: coverage
+        working-directory: ${{ inputs.component }}
+        run: |
+          COVERAGE=$(grep -oP 'Lines\s*:\s*\K[0-9.]+' coverage/coverage-summary.json || echo "0")
+          echo "percentage=${COVERAGE}%" >> $GITHUB_OUTPUT
+          echo "## Coverage Report" >> $GITHUB_STEP_SUMMARY
+          echo "- Coverage: ${COVERAGE}%" >> $GITHUB_STEP_SUMMARY
+          echo "- Threshold: ${{ inputs.coverage-threshold }}%" >> $GITHUB_STEP_SUMMARY
+
+      - name: Check coverage threshold
+        working-directory: ${{ inputs.component }}
+        run: |
+          COVERAGE=$(echo "${{ steps.coverage.outputs.percentage }}" | grep -oP '[0-9.]+')
+          if (( $(echo "$COVERAGE < ${{ inputs.coverage-threshold }}" | bc -l) )); then
+            echo "❌ Coverage ${COVERAGE}% is below threshold ${{ inputs.coverage-threshold }}%"
+            exit 1
+          fi
+          echo "✅ Coverage ${COVERAGE}% meets threshold"
+
+      - name: Upload test results
+        id: upload-report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ inputs.component }}
+          path: ${{ inputs.component }}/coverage/
+          retention-days: 30
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Comment on PR
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: `## ✅ Tests for \`${{ inputs.component }}\` passed\n\n- Coverage: ${{ steps.coverage.outputs.percentage }}\n- Threshold: ${{ inputs.coverage-threshold }}%`
+            })

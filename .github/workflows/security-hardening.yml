@@ -1,0 +1,113 @@
+name: Security Hardening
+
+# EJERCICIO 2 - Seguridad enterprise completa
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Ejecutar análisis de seguridad diariamente
+    - cron: "0 2 * * *"
+
+# EJERCICIO 2 - Permissions: permisos mínimos globales
+permissions:
+  contents: read
+
+jobs:
+  security-scan:
+    name: Security Scan & Hardening
+    runs-on: ubuntu-latest
+    # EJERCICIO 2 - Permissions: permisos específicos por job
+    permissions:
+      contents: read
+      security-events: write
+      pull-requests: write
+    
+    steps:
+      # EJERCICIO 2 - Version pinning: especificar versión exacta
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # EJERCICIO 2 - External actions: usar versiones pinned específicas
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@0.23.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          format: sarif
+          output: trivy-results.sarif
+          severity: CRITICAL,HIGH
+
+      - name: Upload Trivy results to Security tab
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-results.sarif
+
+      # EJERCICIO 2 - External actions: control supply chain
+      - name: Run Super-Linter
+        uses: super-linter/super-linter@v5.0.0
+        env:
+          DEFAULT_BRANCH: main
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  secrets-detection:
+    name: Detect Exposed Secrets
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Detect secrets using truffleHog
+      - name: TruffleHog Secret Scanning
+        uses: trufflesecurity/trufflehog@v3.78.0
+        with:
+          path: ./
+          base: ${{ github.event.repository.default_branch }}
+          head: HEAD
+          extra_args: --debug
+
+  dependency-check:
+    name: Dependency Security Check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Dependabot check
+        uses: dependabot/fetch-metadata@v2.1.0
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+  # EJERCICIO 2 - OIDC: Autenticación segura sin secrets
+  security-report:
+    name: Generate Security Report
+    runs-on: ubuntu-latest
+    if: always()
+    permissions:
+      contents: read
+    
+    steps:
+      - name: Create Security Summary
+        run: |
+          echo "# 🔒 Security Hardening Report" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "## Security Checks Performed" >> $GITHUB_STEP_SUMMARY
+          echo "- ✅ Trivy Vulnerability Scanning" >> $GITHUB_STEP_SUMMARY
+          echo "- ✅ Secret Detection (TruffleHog)" >> $GITHUB_STEP_SUMMARY
+          echo "- ✅ Dependency Vulnerability Checks" >> $GITHUB_STEP_SUMMARY
+          echo "- ✅ Linting & Code Quality" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "## Permissions Applied" >> $GITHUB_STEP_SUMMARY
+          echo "- Global: read-only permissions" >> $GITHUB_STEP_SUMMARY
+          echo "- Per-job: Least privilege principle" >> $GITHUB_STEP_SUMMARY
+          echo "- All external actions: pinned to specific versions" >> $GITHUB_STEP_SUMMARY

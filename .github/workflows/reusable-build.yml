@@ -1,0 +1,71 @@
+name: Reusable Build Workflow
+
+# EJERCICIO 1 - Parte 3: Reusable workflows para compilación
+
+on:
+  workflow_call:
+    inputs:
+      component:
+        required: true
+        type: string
+        description: "Componente a compilar"
+      build-command:
+        required: false
+        type: string
+        default: "npm run build"
+        description: "Comando de build a ejecutar"
+      artifact-path:
+        required: false
+        type: string
+        default: "dist"
+        description: "Ruta del artefacto generado"
+    outputs:
+      artifact-id:
+        description: "ID del artefacto generado"
+        value: ${{ jobs.build.outputs.artifact }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      artifact: ${{ steps.build.outputs.artifact-id }}
+    
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "18"
+          cache: npm
+          cache-dependency-path: ${{ inputs.component }}/package-lock.json
+
+      - name: Restore cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ inputs.component }}/node_modules
+          key: ${{ runner.os }}-${{ inputs.component }}-${{ hashFiles(format('{0}/package-lock.json', inputs.component)) }}
+          restore-keys: |
+            ${{ runner.os }}-${{ inputs.component }}-
+
+      - name: Install dependencies
+        working-directory: ${{ inputs.component }}
+        run: npm ci
+
+      - name: Build component
+        id: build
+        working-directory: ${{ inputs.component }}
+        run: |
+          ${{ inputs.build-command }}
+          ARTIFACT_ID="build-${{ inputs.component }}-${{ github.sha }}"
+          echo "artifact-id=${ARTIFACT_ID}" >> $GITHUB_OUTPUT
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.build.outputs.artifact-id }}
+          path: ${{ inputs.component }}/${{ inputs.artifact-path }}/
+          retention-days: 5

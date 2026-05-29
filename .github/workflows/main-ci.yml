@@ -1,0 +1,152 @@
+name: Main CI - Enterprise Pipeline
+
+# EJERCICIO 1 - Arquitectura completa con selective execution
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+# EJERCICIO 3 - Optimización: concurrency para evitar ejecuciones simultáneas innecesarias
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# EJERCICIO 2 - Permissions: permisos mínimos globales
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  # EJERCICIO 1 - Parte 2: Detectar cambios en componentes (selective execution)
+  detect-changes:
+    name: Detect Component Changes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      frontend-changed: ${{ steps.changes.outputs.frontend }}
+      backend-changed: ${{ steps.changes.outputs.backend }}
+      infrastructure-changed: ${{ steps.changes.outputs.infrastructure }}
+      docs-changed: ${{ steps.changes.outputs.docs }}
+      any-component-changed: ${{ steps.changes.outputs.any-component }}
+    
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect file changes
+        id: changes
+        run: |
+          # Comparar contra main/develop para detectar cambios
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            MERGE_BASE=$(git merge-base ${{ github.event.pull_request.base.sha }} HEAD)
+          else
+            MERGE_BASE="${{ github.event.before }}"
+          fi
+          
+          # Detectar cambios por directorio
+          FRONTEND=$(git diff --quiet $MERGE_BASE HEAD -- frontend/ && echo "false" || echo "true")
+          BACKEND=$(git diff --quiet $MERGE_BASE HEAD -- backend/ && echo "false" || echo "true")
+          INFRASTRUCTURE=$(git diff --quiet $MERGE_BASE HEAD -- infrastructure/ && echo "false" || echo "true")
+          DOCS=$(git diff --quiet $MERGE_BASE HEAD -- docs/ && echo "false" || echo "true")
+          
+          echo "frontend=$FRONTEND" >> $GITHUB_OUTPUT
+          echo "backend=$BACKEND" >> $GITHUB_OUTPUT
+          echo "infrastructure=$INFRASTRUCTURE" >> $GITHUB_OUTPUT
+          echo "docs=$DOCS" >> $GITHUB_OUTPUT
+          echo "any-component=$([ "$FRONTEND" == "true" ] || [ "$BACKEND" == "true" ] || [ "$INFRASTRUCTURE" == "true" ] && echo "true" || echo "false")" >> $GITHUB_OUTPUT
+          
+          echo "## Change Detection Summary" >> $GITHUB_STEP_SUMMARY
+          echo "- Frontend: $FRONTEND" >> $GITHUB_STEP_SUMMARY
+          echo "- Backend: $BACKEND" >> $GITHUB_STEP_SUMMARY
+          echo "- Infrastructure: $INFRASTRUCTURE" >> $GITHUB_STEP_SUMMARY
+          echo "- Docs: $DOCS (ignored)" >> $GITHUB_STEP_SUMMARY
+
+  # EJERCICIO 1 - Parte 3: Reutilizar workflow de test para frontend
+  test-frontend:
+    name: Test Frontend
+    needs: detect-changes
+    # EJERCICIO 1 - Parte 2: Solo ejecutar si hay cambios en frontend
+    if: needs.detect-changes.outputs.frontend-changed == 'true'
+    uses: ./.github/workflows/reusable-test.yml
+    with:
+      component: frontend
+      node-version: "18"
+      coverage-threshold: "80"
+    permissions:
+      contents: read
+      checks: write
+      pull-requests: write
+
+  # EJERCICIO 1 - Parte 3: Reutilizar workflow de test para backend
+  test-backend:
+    name: Test Backend
+    needs: detect-changes
+    # EJERCICIO 1 - Parte 2: Solo ejecutar si hay cambios en backend
+    if: needs.detect-changes.outputs.backend-changed == 'true'
+    uses: ./.github/workflows/reusable-test.yml
+    with:
+      component: backend
+      node-version: "18"
+      coverage-threshold: "75"
+    permissions:
+      contents: read
+      checks: write
+      pull-requests: write
+
+  # EJERCICIO 1 - Parte 3: Reutilizar workflow de build
+  build-frontend:
+    name: Build Frontend
+    needs: [detect-changes, test-frontend]
+    if: |
+      (needs.detect-changes.outputs.frontend-changed == 'true' || 
+       github.ref == 'refs/heads/main') && 
+      success()
+    uses: ./.github/workflows/reusable-build.yml
+    with:
+      component: frontend
+      build-command: "npm run build:prod"
+      artifact-path: "dist"
+    permissions:
+      contents: read
+      actions: write
+
+  build-backend:
+    name: Build Backend
+    needs: [detect-changes, test-backend]
+    if: |
+      (needs.detect-changes.outputs.backend-changed == 'true' || 
+       github.ref == 'refs/heads/main') && 
+      success()
+    uses: ./.github/workflows/reusable-build.yml
+    with:
+      component: backend
+      build-command: "npm run build"
+      artifact-path: "dist"
+    permissions:
+      contents: read
+      actions: write
+
+  # EJERCICIO 3 - Reporting: generar markdown summary
+  generate-report:
+    name: Generate CI Report
+    needs: [detect-changes, test-frontend, test-backend]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    
+    steps:
+      - name: Create CI Summary
+        run: |
+          echo "# 📊 CI Pipeline Report" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "## Component Status" >> $GITHUB_STEP_SUMMARY
+          echo "| Component | Changed | Status |" >> $GITHUB_STEP_SUMMARY
+          echo "|-----------|---------|--------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Frontend | ${{ needs.detect-changes.outputs.frontend-changed }} | ${{ job.status }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Backend | ${{ needs.detect-changes.outputs.backend-changed }} | ${{ job.status }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Infrastructure | ${{ needs.detect-changes.outputs.infrastructure-changed }} | Skipped |" >> $GITHUB_STEP_SUMMARY

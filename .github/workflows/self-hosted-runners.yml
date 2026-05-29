@@ -1,0 +1,184 @@
+name: Self-Hosted Runners Strategy
+
+# EJERCICIO 4 - Estrategia de self-hosted runners
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # EJERCICIO 4 - Ejecutar en GitHub-hosted runner
+  github-hosted:
+    name: GitHub-Hosted Runner (ubuntu-latest)
+    runs-on: ubuntu-latest
+    
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Display environment
+        run: |
+          echo "## GitHub-Hosted Runner" >> $GITHUB_STEP_SUMMARY
+          echo "- OS: ${{ runner.os }}" >> $GITHUB_STEP_SUMMARY
+          echo "- Arch: ${{ runner.arch }}" >> $GITHUB_STEP_SUMMARY
+          echo "- Temp Dir: $RUNNER_TEMP" >> $GITHUB_STEP_SUMMARY
+          echo "- Tool Cache: $RUNNER_TOOL_CACHE" >> $GITHUB_STEP_SUMMARY
+
+  # EJERCICIO 4 - Ejemplo de runs-on con self-hosted
+  # NOTA: Este job fallaría sin runners configurados, es solo para demostración
+  self-hosted-example:
+    name: Self-Hosted Example
+    runs-on: [self-hosted, linux, x64]
+    # Continuar incluso si falla (para demo)
+    continue-on-error: true
+    
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Check self-hosted environment
+        run: |
+          echo "Self-Hosted Runner detected"
+          uname -a
+          whoami
+
+  # EJERCICIO 4 - Demostración de labels para segmentación
+  segmented-runner-demo:
+    name: Segmented Runner (Demo)
+    # EJERCICIO 4 - Labels para segmentación y aislamiento
+    runs-on: [self-hosted, linux, gpu, production]
+    continue-on-error: true
+    
+    steps:
+      - name: GPU-intensive workload
+        run: |
+          echo "Este job usaría un runner con GPU"
+          echo "Labels: self-hosted, linux, gpu, production"
+
+  # EJERCICIO 4 - Documentación de estrategia
+  strategy-documentation:
+    name: Runner Strategy Documentation
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    
+    steps:
+      - name: Create strategy guide
+        run: |
+          cat > RUNNERS_STRATEGY.md << 'EOF'
+          # Estrategia de Runners - GlobalFin Services
+          
+          ## Decisión: Cuándo usar self-hosted
+          
+          ### GitHub-Hosted (Predeterminado)
+          - ✅ Builds estándar, tests unitarios
+          - ✅ CI/CD rápido sin setup
+          - ✅ Mantenimiento cero
+          - ✅ Escalado automático
+          - ✅ Security updates automáticos
+          - ❌ Costo por minuto
+          - ❌ Límite de concurrencia
+          - ❌ No acceso a recursos internos
+          
+          ### Self-Hosted
+          - ✅ Acceso a infraestructura interna
+          - ✅ Mejor rendimiento (hardware dedicado)
+          - ✅ Control total del ambiente
+          - ✅ Recursos especiales (GPU, FPGA)
+          - ✅ Costo predecible a escala
+          - ❌ Responsabilidad de seguridad
+          - ❌ Mantenimiento requerido
+          - ❌ Gestión de actualizaciones
+          - ❌ Riesgo de contaminación entre jobs
+          
+          ## Arquitectura Recomendada
+          
+          ```
+          GitHub-Hosted (ubuntu-latest, macos-latest, windows-latest)
+          ├── CI básico (tests, linting)
+          ├── Build estándar
+          └── Validaciones comunes
+          
+          Self-Hosted (production)
+          ├── Deploy a producción
+          ├── Tests de integración con BD
+          ├── Workloads GPU-intensivos
+          └── Acceso a recursos internos
+          
+          Self-Hosted (staging)
+          ├── Tests de carga
+          ├── Validaciones de performance
+          └── Pruebas en entorno real
+          ```
+          
+          ## Segmentación con Labels
+          
+          ### Label Strategy
+          ```
+          - self-hosted        # Base: es un self-hosted
+          - [linux|windows]    # SO específico
+          - [x64|arm64]        # Arquitectura
+          - [staging|prod]     # Entorno
+          - [gpu|highcpu]      # Recursos especiales
+          ```
+          
+          ### Ejemplos de uso
+          ```yaml
+          # Deploy a producción (requiere GPU)
+          runs-on: [self-hosted, linux, gpu, production]
+          
+          # Tests en staging
+          runs-on: [self-hosted, linux, staging]
+          
+          # Workload intensivo
+          runs-on: [self-hosted, highcpu]
+          ```
+          
+          ## Riesgos de Seguridad y Mitigación
+          
+          | Riesgo | Causa | Mitigación |
+          |--------|-------|-----------|
+          | Code injection | Malicious PRs | `permissions: read` global, validar inputs |
+          | Artifact poisoning | Artifacts comprometidos | Verificar checksums, scan de seguridad |
+          | State leakage | Cache no limpiado | Usar `actions/setup-*` con cache:false |
+          | Credential exposure | Secrets en logs | Usar `::add-mask::`, OIDC en lugar de secrets |
+          | Unlimited concurrency | Múltiples jobs simultaneos | Limitar con `concurrency` |
+          | Resource exhaustion | Jobs sin límite | Usar `timeout-minutes` |
+          
+          ## Aislamiento de Runners
+          
+          ### Nivel 1: Lógico (Labels)
+          - Separar por entorno (staging/prod)
+          - Separar por tipo de workload (CPU/GPU)
+          - Separar por organización/equipo
+          
+          ### Nivel 2: Físico
+          - Máquinas separadas por entorno
+          - Pods de Kubernetes para runners
+          - Contenedores Docker para aislamiento
+          
+          ### Nivel 3: Infraestructura
+          - VPCs separadas
+          - Redes aisladas por segmento
+          - Firewall rules restrictivas
+          
+          ## Mantenimiento de Self-Hosted
+          
+          1. Actualizaciones automáticas del agent
+          2. Limpieza de workspace entre jobs
+          3. Monitoreo de disk space y CPU
+          4. Rotación de secrets
+          5. Auditoría de acceso
+          
+          EOF
+          
+          echo "✅ Strategy guide created"
+          cat RUNNERS_STRATEGY.md
+
+      - name: Upload strategy documentation
+        uses: actions/upload-artifact@v4
+        with:
+          name: runners-strategy
+          path: RUNNERS_STRATEGY.md

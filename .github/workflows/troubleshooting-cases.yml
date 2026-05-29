@@ -1,0 +1,963 @@
+name: Troubleshooting Cases Analysis
+
+# EJERCICIO 5 - Casos de troubleshooting
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  case-a-analysis:
+    name: "Case A: Deploy not executing despite passing tests"
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Analyze Case A
+        run: |
+          cat > CASE_A_ANALYSIS.md << 'EOF'
+          # Case A: Deploy No Ejecuta Aunque Tests Pasen
+          
+          ## Workflow Problemático (INCORRECTO)
+          ```yaml
+          name: Deploy Pipeline
+          on:
+            push:
+              branches: [main]
+          
+          jobs:
+            test:
+              runs-on: ubuntu-latest
+              steps:
+                - uses: actions/checkout@v4
+                - run: npm test
+            
+            deploy:
+              runs-on: ubuntu-latest
+              steps:
+                - name: Deploy
+                  run: echo "Deploying..."
+          ```
+          
+          ## Posibles Causas
+          
+          ### Causa 1: Falta de `needs` dependency
+          **Problema**: Deploy corre en paralelo con test, sin esperar resultado
+          **Síntoma**: Deploy se ejecuta incluso si tests fallan
+          **Solución**:
+          ```yaml
+          deploy:
+            needs: test  # 👈 Agregar esto
+            runs-on: ubuntu-latest
+          ```
+          
+          ### Causa 2: Condition incorrecta
+          **Problema**: Condición `if` incorrecta o ausente
+          **Síntoma**: Deploy skipped sin razón aparente
+          **Posibles condiciones inválidas**:
+          - `if: success()` - solo continúa si job previo exitoso ✅
+          - `if: always()` - continúa siempre (aun si falló) ⚠️
+          - `if: failure()` - solo si falló (incorrecto para deploy)
+          
+          **Solución correcta**:
+          ```yaml
+          deploy:
+            needs: test
+            if: success()  # Solo si test pasó
+            runs-on: ubuntu-latest
+          ```
+          
+          ### Causa 3: Branch restriction
+          **Problema**: Deploy solo configurado para rama específica
+          **Síntoma**: Push a main no dispara deploy, pero sí otros jobs
+          **Solución**:
+          ```yaml
+          deploy:
+            needs: test
+            if: github.ref == 'refs/heads/main' && success()
+            runs-on: ubuntu-latest
+          ```
+          
+          ### Causa 4: Environment approval pendiente
+          **Problema**: Deploy configurado con environment que requiere aprobación
+          **Síntoma**: Job en "waiting" state indefinidamente
+          **Solución**: Configurar environment en settings o remover requirement
+          ```yaml
+          deploy:
+            needs: test
+            environment: 
+              name: production
+              # url: https://production.example.com
+            runs-on: ubuntu-latest
+          ```
+          
+          ### Causa 5: Permissions insuficientes
+          **Problema**: Permisos globales o por job insuficientes
+          **Síntoma**: Job comienza pero falla cuando intenta escribir
+          **Solución**:
+          ```yaml
+          permissions:
+            contents: write  # Para hacer push
+            deployments: write  # Para crear deployments
+          ```
+          
+          ## Cómo Diagnosticar
+          
+          1. ✅ Verificar Actions tab → Click en workflow run
+          2. ✅ Ver job execution order (si está en paralelo/secuencial)
+          3. ✅ Buscar messages como "Skipped (needs job failed)"
+          4. ✅ Revisar file changes que disparan workflow
+          5. ✅ Revisar status checks en PR
+          6. ✅ Ejecutar workflow_dispatch manualmente para debug
+          
+          ## Workflow Correcto
+          
+          ```yaml
+          name: Deploy Pipeline (CORRECTO)
+          on:
+            push:
+              branches: [main]
+          
+          permissions:
+            contents: read
+            deployments: write
+          
+          jobs:
+            test:
+              runs-on: ubuntu-latest
+              permissions:
+                contents: read
+              steps:
+                - uses: actions/checkout@v4
+                - run: npm test
+            
+            deploy:
+              needs: test  # 👈 Esperar a test
+              if: github.ref == 'refs/heads/main' && success()  # 👈 Condición correcta
+              runs-on: ubuntu-latest
+              environment:
+                name: production
+                url: https://production.example.com
+              permissions:
+                deployments: write
+              steps:
+                - uses: actions/checkout@v4
+                - name: Create Deployment
+                  run: |
+                    echo "Deployment iniciado"
+                    # Aquí iría el deploy real
+          ```
+          
+          EOF
+          
+          cat CASE_A_ANALYSIS.md
+
+      - name: Upload Case A analysis
+        uses: actions/upload-artifact@v4
+        with:
+          name: case-a-analysis
+          path: CASE_A_ANALYSIS.md
+
+  case-b-analysis:
+    name: "Case B: Matrix generates more jobs than expected"
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Analyze Case B
+        run: |
+          cat > CASE_B_ANALYSIS.md << 'EOF'
+          # Case B: Matrix Genera Más Jobs de los Esperados
+          
+          ## Problema
+          
+          Un workflow con matrix que debería generar 6 jobs (3 nodes × 2 OSs) 
+          genera 12 jobs inesperadamente.
+          
+          ## Workflow Problemático (INCORRECTO)
+          
+          ```yaml
+          jobs:
+            build:
+              strategy:
+                matrix:
+                  node: [18, 20, 22]
+                  os: [ubuntu-latest, macos-latest]
+              runs-on: ${{ matrix.os }}
+              steps:
+                - run: npm test
+          ```
+          
+          **Comportamiento**: ✅ Genera 6 jobs (correcto)
+          
+          ### Problema Real: Falta de `include/exclude`
+          
+          ```yaml
+          jobs:
+            build:
+              strategy:
+                matrix:
+                  node: [18, 20, 22]
+                  os: [ubuntu-latest, macos-latest]
+                  arch: [x64, arm64]  # 👈 Variable adicional
+              runs-on: ${{ matrix.os }}
+              steps:
+                - run: npm test
+          ```
+          
+          **Comportamiento**: ❌ Genera 12 jobs (3 × 2 × 2)
+          
+          **Causas**:
+          1. Combinatoria: 3 × 2 × 2 = 12 combinaciones
+          2. No todas las combinaciones son válidas (ej: macos + arm64)
+          3. Se ejecutan jobs innecesarios generando costos
+          
+          ## Soluciones
+          
+          ### Solución 1: Usar `include` para casos específicos
+          
+          ```yaml
+          strategy:
+            matrix:
+              include:
+                - node: 18
+                  os: ubuntu-latest
+                  arch: x64
+                - node: 18
+                  os: ubuntu-latest
+                  arch: arm64
+                - node: 20
+                  os: ubuntu-latest
+                  arch: x64
+                - node: 20
+                  os: macos-latest
+                  arch: arm64
+                - node: 22
+                  os: ubuntu-latest
+                  arch: x64
+          ```
+          
+          **Resultado**: 5 jobs específicos (exactamente los necesarios)
+          
+          ### Solución 2: Usar `exclude` para remover combinaciones
+          
+          ```yaml
+          strategy:
+            matrix:
+              node: [18, 20, 22]
+              os: [ubuntu-latest, macos-latest]
+              arch: [x64, arm64]
+              exclude:
+                # macOS no puede ser arm64 en algunos casos
+                - os: ubuntu-latest
+                  arch: arm64
+                # Node 22 solo en plataformas recientes
+                - node: 22
+                  os: macos-latest
+                  arch: x64
+          ```
+          
+          **Resultado**: 12 - 2 = 10 jobs
+          
+          ### Solución 3: Combinar base + include
+          
+          ```yaml
+          strategy:
+            matrix:
+              # Base: todas las combinaciones
+              node: [18, 20]
+              os: [ubuntu-latest]
+              # Casos adicionales específicos
+              include:
+                - node: 20
+                  os: macos-latest
+                - node: 20
+                  os: windows-latest
+            max-parallel: 5  # Limitar paralelismo
+          ```
+          
+          **Resultado**: 2 + 2 = 4 jobs (2 ubuntu × 2 nodes + 2 casos adicionales)
+          
+          ## Impacto en Costos
+          
+          | Estrategia | Jobs | Ubuntu minutes | macOS minutes | Total cost |
+          |-----------|------|----------------|---------------|-----------|
+          | Sin optimizar | 12 | 180 | 180 | $2.70 |
+          | Con exclude | 10 | 150 | 150 | $2.25 |
+          | Con include | 5 | 75 | 75 | $1.13 |
+          | Optimizado | 4 | 60 | 60 | $0.90 |
+          
+          ## Mejores Prácticas
+          
+          1. **Especificar exactamente**: Usar `include` cuando sea posible
+          2. **Revisar visualmente**: GitHub muestra las combinaciones generadas
+          3. **Documentar matriz**: Comentar por qué cada combinación existe
+          4. **Limitar paralelismo**: Usar `max-parallel` para controlar carga
+          5. **Monitorear costos**: Revisar usage en billing mensualmente
+          
+          ## Debugging: Cómo Ver Jobs Generados
+          
+          1. No ejecutar workflow, ir a Actions
+          2. Click en un run del workflow
+          3. Bajar a "Matrix configurations" o ver jobs en el tree
+          4. Cada rectángulo = un job
+          5. Pasar mouse para ver contexto de la matriz
+          
+          EOF
+          
+          cat CASE_B_ANALYSIS.md
+
+      - name: Upload Case B analysis
+        uses: actions/upload-artifact@v4
+        with:
+          name: case-b-analysis
+          path: CASE_B_ANALYSIS.md
+
+  case-c-analysis:
+    name: "Case C: Reusable workflow outputs not received"
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Analyze Case C
+        run: |
+          cat > CASE_C_ANALYSIS.md << 'EOF'
+          # Case C: Reusable Workflow No Recibe Outputs Correctamente
+          
+          ## Workflow Problemático (INCORRECTO)
+          
+          **called.yml** (Reusable)
+          ```yaml
+          on:
+            workflow_call:
+              outputs:
+                build-id:
+                  value: ${{ jobs.build.outputs.id }}  # 👈 ¿Qué job?
+          
+          jobs:
+            build:
+              runs-on: ubuntu-latest
+              outputs:
+                id: ${{ steps.build.outputs.build-id }}
+              steps:
+                - run: echo "build-id=abc123" >> $GITHUB_OUTPUT
+                  id: build
+          ```
+          
+          **caller.yml** (Main workflow)
+          ```yaml
+          jobs:
+            call-workflow:
+              uses: ./.github/workflows/called.yml
+            
+            deploy:
+              needs: call-workflow
+              run: echo "Build ID: ${{ needs.call-workflow.outputs.build-id }}"
+              # 👈 Resultado: (vacío) - no hay output
+          ```
+          
+          ## Posibles Causas
+          
+          ### Causa 1: Job output no definido en `workflow_call`
+          
+          **Problema**: Output solo definido en job, no exportado en workflow_call
+          
+          **Solución**:
+          ```yaml
+          on:
+            workflow_call:
+              outputs:
+                build-id:  # 👈 Definir aquí también
+                  value: ${{ jobs.build.outputs.build-id }}
+                  description: "The build ID"
+          ```
+          
+          ### Causa 2: Step output con scope incorrecto
+          
+          **Incorrecto**:
+          ```yaml
+          # Step solo escribe a GITHUB_OUTPUT, no heredado automáticamente
+          jobs:
+            build:
+              outputs:
+                id: ${{ steps.build.outputs.build-id }}  # ❌ Context incorrecto
+              steps:
+                - id: build
+                  run: echo "build-id=abc123" >> $GITHUB_OUTPUT
+          ```
+          
+          **Correcto**:
+          ```yaml
+          jobs:
+            build:
+              outputs:
+                id: ${{ steps.build.outputs.build-id }}  # ✅ steps context
+              steps:
+                - id: build  # 👈 Necesita id
+                  run: echo "build-id=abc123" >> $GITHUB_OUTPUT
+          ```
+          
+          ### Causa 3: Scope context confundido
+          
+          **Incorrecto**:
+          ```yaml
+          on:
+            workflow_call:
+              outputs:
+                build-id:
+                  value: ${{ env.BUILD_ID }}  # ❌ env no propagado fuera del job
+          ```
+          
+          **Correcto**:
+          ```yaml
+          on:
+            workflow_call:
+              outputs:
+                build-id:
+                  value: ${{ jobs.build.outputs.build-id }}  # ✅ job output
+          
+          jobs:
+            build:
+              outputs:
+                build-id: ${{ steps.build.outputs.id }}
+              steps:
+                - id: build
+                  run: |
+                    BUILD_ID="abc-123"
+                    echo "id=${BUILD_ID}" >> $GITHUB_OUTPUT
+          ```
+          
+          ### Causa 4: Conditional step no se ejecutó
+          
+          **Problema**: Output viene de step con `if` que no se ejecutó
+          
+          **Sintoma**: Output siempre vacío
+          
+          **Solución**:
+          ```yaml
+          steps:
+            - id: build
+              if: success()  # Asegurar que se ejecuta
+              run: echo "id=value" >> $GITHUB_OUTPUT
+            
+            - id: fallback
+              if: failure()  # Fallback si build falló
+              run: echo "id=default" >> $GITHUB_OUTPUT
+          ```
+          
+          ### Causa 5: Reusable workflow falla silenciosamente
+          
+          **Problema**: Workflow falla pero no error explícito
+          
+          **Solución**: No usar `continue-on-error` en reusables
+          ```yaml
+          jobs:
+            build:
+              runs-on: ubuntu-latest
+              # ❌ NUNCA hacer esto en reusables:
+              # continue-on-error: true
+              steps:
+                - run: npm build
+          ```
+          
+          ### Causa 6: Nombre de output inconsistente
+          
+          **Incorrecto**:
+          ```yaml
+          # Definido como "build-id"
+          outputs:
+            build-id:
+              value: ${{ jobs.build.outputs.build_id }}  # ❌ build_id (guion vs underscore)
+          
+          jobs:
+            build:
+              outputs:
+                build_id: ${{ steps.build.outputs.id }}  # ❌ Nombres inconsistentes
+          ```
+          
+          **Correcto**:
+          ```yaml
+          outputs:
+            build-id:  # Guion
+              value: ${{ jobs.build.outputs.build-id }}
+          
+          jobs:
+            build:
+              outputs:
+                build-id: ${{ steps.build.outputs.id }}  # Mismo nombre
+          ```
+          
+          ## Solución Completa (CORRECTA)
+          
+          **reusable.yml**
+          ```yaml
+          name: Reusable Build
+          
+          on:
+            workflow_call:
+              outputs:
+                build-id:
+                  value: ${{ jobs.build.outputs.build-id }}
+                  description: "The generated build ID"
+          
+          jobs:
+            build:
+              runs-on: ubuntu-latest
+              outputs:
+                build-id: ${{ steps.build.outputs.build-id }}
+              steps:
+                - id: build
+                  run: |
+                    BUILD_ID="build-$(date +%s)"
+                    echo "build-id=${BUILD_ID}" >> $GITHUB_OUTPUT
+                    echo "Generated: ${BUILD_ID}"
+          ```
+          
+          **main.yml**
+          ```yaml
+          jobs:
+            call:
+              uses: ./.github/workflows/reusable.yml
+            
+            deploy:
+              needs: call
+              runs-on: ubuntu-latest
+              steps:
+                - run: echo "Build ID: ${{ needs.call.outputs.build-id }}"
+                  # ✅ Output correctamente recibido
+          ```
+          
+          ## Debugging Steps
+          
+          1. ✅ Verificar output está definido en `workflow_call` 
+          2. ✅ Verificar nombres coinciden (guiones vs underscores)
+          3. ✅ Verificar job output está definido
+          4. ✅ Verificar step tiene `id:` especificado
+          5. ✅ Revisar `GITHUB_OUTPUT` línea en logs
+          6. ✅ Usar `workflow_dispatch` para rerun y revisar
+          7. ✅ Agregar `echo` debug antes de output
+          
+          EOF
+          
+          cat CASE_C_ANALYSIS.md
+
+      - name: Upload Case C analysis
+        uses: actions/upload-artifact@v4
+        with:
+          name: case-c-analysis
+          path: CASE_C_ANALYSIS.md
+
+  theoretical-questions:
+    name: "Theoretical Questions"
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Generate theoretical questions and answers
+        run: |
+          cat > THEORETICAL_QUESTIONS.md << 'EOF'
+          # Preguntas Teóricas - GitHub Actions Enterprise
+          
+          ## Pregunta 1: Diferencia entre hosted y self-hosted runners
+          
+          ### Hosted Runners (GitHub-Hosted)
+          - 🟦 Infraestructura manejada por GitHub
+          - 📍 Ejecutarse en datacenters de GitHub
+          - 🔄 Limpieza automática después de cada job
+          - 💰 Cobro por minuto de ejecución
+          - 🔐 Ambiente aislado y controlado
+          - 📦 Software preinstalado (Node, Python, Java, etc.)
+          - ⚡ Setup rápido, cero configuración
+          
+          **Cuando usar**: Build estándar, tests unitarios, CI general
+          
+          ### Self-Hosted Runners
+          - 🏢 Infraestructura del cliente/empresa
+          - 📍 Ejecutarse en máquinas propias
+          - 🔄 Responsabilidad de limpieza del usuario
+          - 💰 Costo infraestructura, sin cobro por minuto
+          - 🔐 Riesgo de seguridad más alto
+          - 📦 Control total del ambiente
+          - ⏱️ Setup personalizado, requiere mantenimiento
+          
+          **Cuando usar**: Acceso a recursos internos, GPU, workloads críticos
+          
+          ---
+          
+          ## Pregunta 2: Diferencia entre `vars` y `secrets`
+          
+          | Aspecto | vars | secrets |
+          |--------|------|---------|
+          | **Visibilidad** | Público, visible en logs | Oculto, enmascarado en logs |
+          | **Uso** | Configuración no-sensible | Tokens, contraseñas, credenciales |
+          | **Scope** | Repo/Org/Environment | Repo/Org/Environment |
+          | **Acceso en YAML** | `\${{ vars.MY_VAR }}` | `\${{ secrets.MY_SECRET }}` |
+          | **Acceso en script** | `echo $MY_VAR` | `echo ${{ secrets.MY_SECRET }}` |
+          | **Ejemplo** | `BUILD_ENV: production` | `DATABASE_PASSWORD: ****` |
+          | **API Access** | Lectura/Escritura | Solo lectura (nunca devuelve valor) |
+          
+          **Ejemplo YAML**:
+          ```yaml
+          env:
+            DATABASE_URL: ${{ vars.DB_HOST }}  # Public
+            API_KEY: ${{ secrets.API_KEY }}    # Secret
+          
+          steps:
+            - run: echo "DB: ${DATABASE_URL}"  # Seguro, no-sensible
+            - run: echo "API: ${API_KEY}"      # Enmascarado en logs
+          ```
+          
+          ---
+          
+          ## Pregunta 3: Reusable workflow vs Composite Action
+          
+          ### Reusable Workflows
+          - 🔄 Flujos completos (múltiples jobs)
+          - 📍 Archivo: `.github/workflows/*.yml`
+          - 🎯 Triggers propios (events)
+          - 💾 Estado entre jobs
+          - 📊 Reporting y artifacts propios
+          - 🔒 Mejor para CI/CD completos
+          
+          **Cuando usar**:
+          ```yaml
+          jobs:
+            test:
+              uses: ./.github/workflows/reusable-test.yml  # Flujo completo
+          ```
+          
+          ### Composite Actions
+          - 🧩 Pasos reutilizables (un paso)
+          - 📍 Archivo: `.github/actions/*/action.yml`
+          - 🔗 Se ejecutan dentro de un job
+          - 🎛️ Inputs/outputs simples
+          - 🐍 Pueden ser JS, Bash, Docker
+          - 🔒 Mejor para acciones específicas
+          
+          **Cuando usar**:
+          ```yaml
+          steps:
+            - uses: ./.github/actions/deploy/  # Un paso específico
+          ```
+          
+          **Comparativa**:
+          ```
+          Reusable Workflow:
+          - Flujo CI completo
+          - Múltiples jobs
+          - Eventos propios
+          - Reporting
+          
+          Composite Action:
+          - Setup Node + cache
+          - Build + test
+          - Deploy paso a paso
+          ```
+          
+          ---
+          
+          ## Pregunta 4: Riesgos de external actions sin pinning
+          
+          ### Riesgo: Version pinning no especificado
+          
+          **Incorrecto ❌**:
+          ```yaml
+          - uses: actions/checkout  # Siempre última versión
+          - uses: actions/setup-node  # Actualización automática
+          ```
+          
+          **Problemas**:
+          1. ⚠️ **Breaking changes**: Versión nueva incompatible
+          2. 🔓 **Security risk**: Malware inyectado en nueva versión
+          3. 🎯 **Supply chain attack**: Cuenta comprometida
+          4. 🔄 **Non-deterministic builds**: Mismo repo, diferentes resultados
+          5. 📉 **Hidden breaking changes**: Comportamiento inesperado
+          
+          ### Solución: Version Pinning
+          
+          **Correcto ✅**:
+          ```yaml
+          - uses: actions/checkout@v4          # Major version
+          - uses: actions/setup-node@v4.0.0    # Exact version (mejor)
+          - uses: aquasecurity/trivy@0.23.0    # Exact para acciones críticas
+          ```
+          
+          **Niveles de pinning**:
+          ```yaml
+          v4              # 👈 Floating: puede cambiar minor/patch
+          v4.0            # 👈 Partial: puede cambiar patch
+          v4.0.0          # 👈 Exact: nunca cambia (MEJOR)
+          sha: abc123...  # 👈 Commit hash (máximo seguro)
+          ```
+          
+          ### Verificación Supply Chain
+          
+          ```yaml
+          - name: Verify action hash
+            run: |
+              # Verificar que es de GitHub oficial
+              if [[ "${{ env.ACTION_SHA }}" != "$EXPECTED_SHA" ]]; then
+                echo "❌ Action hash mismatch - possible compromise"
+                exit 1
+              fi
+          ```
+          
+          ---
+          
+          ## Pregunta 5: Ventajas de OIDC
+          
+          ### Problema tradicional: Secrets como tokens
+          ```yaml
+          - run: aws s3 sync . s3://bucket
+            env:
+              AWS_ACCESS_KEY_ID: ${{ secrets.AWS_KEY }}      # 😟 Valor fijo
+              AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET }}  # 😟 Valor fijo
+          
+          Riesgos:
+          - Token reutilizable indefinidamente
+          - Si se comparte, imposible revocar específicamente
+          - Exposición en logs si no enmascarado bien
+          - Rotación manual necesaria
+          ```
+          
+          ### Solución: OIDC (OpenID Connect)
+          ```yaml
+          jobs:
+            deploy:
+              permissions:
+                id-token: write  # IMPORTANTE: permitir OIDC token
+              steps:
+                - name: Get OIDC token
+                  id: oidc
+                  uses: actions/github-script@v7
+                  with:
+                    script: |
+                      return await core.getIDToken('sts.amazonaws.com')
+                
+                - name: Assume AWS Role
+                  uses: aws-actions/configure-aws-credentials@v4
+                  with:
+                    role-to-assume: arn:aws:iam::123456:role/GitHubRole
+                    aws-region: us-east-1
+                    # 👆 Token temporal, nunca secrets
+          ```
+          
+          ### Ventajas OIDC vs Secrets
+          
+          | Aspecto | Secrets | OIDC |
+          |--------|---------|------|
+          | **Duración** | Indefinida | ~15 minutos |
+          | **Rotación** | Manual | Automática |
+          | **Revoke** | Difícil | Instantáneo |
+          | **Logs** | Enmascarado | No visible |
+          | **Supply chain** | Riesgo alto | Verificable |
+          | **Auditable** | ID genérico | Specific run ID |
+          
+          ---
+          
+          ## Pregunta 6: Contexts que provocan más errores
+          
+          ### 1. `github.token` - El más confuso
+          ```yaml
+          # ❌ Incorrecto: confundir con secrets
+          run: |
+            gh api repos/${{ github.repository }}
+            # Falla: GITHUB_TOKEN no está en path
+          
+          # ✅ Correcto
+          run: |
+            gh api repos/${{ github.repository }}
+            env:
+              GITHUB_TOKEN: ${{ github.token }}  # O secrets.GITHUB_TOKEN
+          ```
+          
+          ### 2. `env` en condicionales
+          ```yaml
+          # ❌ Incorrecto: env no evaluado en if
+          if: ${{ env.DEPLOY_ENABLED == 'true' }}
+          
+          # ✅ Correcto
+          if: ${{ vars.DEPLOY_ENABLED == 'true' }}  # O secrets
+          ```
+          
+          ### 3. `secrets` acceso incorrecto
+          ```yaml
+          # ❌ Incorrecto: acceso a secrets no existente silencioso
+          run: echo "${{ secrets.NONEXISTENT }}"  # Devuelve vacío
+          
+          # ✅ Correcto: validar antes
+          run: |
+            if [ -z "${{ secrets.MY_SECRET }}" ]; then
+              echo "Error: secret not set"
+              exit 1
+            fi
+          ```
+          
+          ### 4. `needs` con jobs condicionales
+          ```yaml
+          # ❌ Incorrecto: job B depende de A que podría ser skipped
+          jobs:
+            build-optional:
+              if: github.event_name == 'workflow_dispatch'
+            
+            deploy:
+              needs: build-optional  # 😱 Qué pasa si build es skipped?
+          
+          # ✅ Correcto
+          deploy:
+            needs: build-optional
+            if: always()  # Continuar incluso si fue skipped
+          ```
+          
+          ### 5. `matrix` con condicional
+          ```yaml
+          # ❌ Incorrecto: if no puede acceder a matrix en nivel job
+          jobs:
+            test:
+              if: ${{ matrix.os == 'ubuntu-latest' }}  # Error
+              strategy:
+                matrix:
+                  os: [ubuntu-latest, macos-latest]
+          
+          # ✅ Correcto: en level de step
+          steps:
+            - if: ${{ matrix.os == 'ubuntu-latest' }}
+              run: echo "Ubuntu specific"
+          ```
+          
+          ---
+          
+          ## Pregunta 7: Diferencia entre parse-time y runtime
+          
+          ### Parse-Time (Evaluación temprana)
+          - ⏰ Se evalúa antes de ejecutar el job
+          - 📍 Contexto: `github`, `env` (limitado)
+          - 🔒 Determinístico
+          - ❌ No puede acceder: `steps`, `runner`, `needs` outputs
+          
+          **Ejemplo**:
+          ```yaml
+          name: My Workflow
+          env:
+            BUILD_ENV: ${{ github.ref_name }}  # ✅ Parse-time (se evalúa antes)
+          
+          on:
+            push:
+              branches:
+                - ${{ env.MAIN_BRANCH }}  # ❌ Error: env no disponible en on:
+          
+          jobs:
+            build:
+              if: github.event_name == 'push'  # ✅ Parse-time
+          ```
+          
+          ### Runtime (Evaluación tardía)
+          - ⏰ Se evalúa cuando el step se ejecuta
+          - 📍 Contexto: todos los contexts disponibles
+          - 🔄 Puede cambiar dinámicamente
+          - ✅ Accede a: `steps`, `runner`, `needs` outputs
+          
+          **Ejemplo**:
+          ```yaml
+          steps:
+            - run: echo "Build: ${{ env.BUILD_ENV }}"  # ✅ Runtime
+            
+            - run: echo "Step output: ${{ steps.previous.outputs.value }}"
+              # ✅ Runtime: step anterior puede no haber corrido aún en parse
+          
+            - if: ${{ always() && needs.prev-job.outputs.id }}
+              # ✅ Runtime: necesita resultado de job anterior
+              run: echo "Deploy with ${{ needs.prev-job.outputs.id }}"
+          ```
+          
+          ### Implicaciones Prácticas
+          
+          ```yaml
+          # ❌ Error común
+          env:
+            ARTIFACT_ID: ${{ steps.build.outputs.id }}  # Steps no disponible
+          
+          # ✅ Correcto
+          steps:
+            - id: build
+              run: echo "id=abc123" >> $GITHUB_OUTPUT
+            
+            - run: echo "Built: ${{ steps.build.outputs.id }}"  # Runtime ✅
+          ```
+          
+          ---
+          
+          ## Pregunta 8: Ventajas de concurrency
+          
+          ### Sin Concurrency
+          ```yaml
+          on: [push]
+          
+          jobs:
+            deploy:
+              runs-on: ubuntu-latest
+              steps:
+                - run: ./deploy.sh
+          
+          Problema:
+          - 10 pushes rápidos = 10 deploys simultáneos 😱
+          - Race condition en infraestructura
+          - Conflictos en deployment
+          - Recursos exhaustos
+          ```
+          
+          ### Con Concurrency
+          ```yaml
+          on: [push]
+          
+          concurrency:
+            group: deploy-${{ github.ref }}  # Agrupar por rama
+            cancel-in-progress: true         # Cancelar si hay nueva
+          
+          jobs:
+            deploy:
+              runs-on: ubuntu-latest
+              steps:
+                - run: ./deploy.sh
+          
+          Ventajas:
+          - Solo 1 deploy por rama en cualquier momento ✅
+          - Deploy anterior cancelado si push nuevo ⏹️
+          - Evita race conditions 🔒
+          - Economiza recursos 💰
+          ```
+          
+          ### Estrategias Avanzadas
+          
+          ```yaml
+          # Concurrency por entorno
+          concurrency:
+            group: deploy-${{ github.environment }}
+            cancel-in-progress: false  # No cancelar en production
+          
+          # Concurrency por versión
+          concurrency:
+            group: |
+              ${{ github.workflow }}-\
+              ${{ github.ref }}-\
+              ${{ matrix.os }}-\
+              ${{ matrix.node-version }}
+            cancel-in-progress: true
+          ```
+          
+          ### Casos de Uso
+          
+          | Caso | Config | Beneficio |
+          |------|--------|-----------|
+          | Deploy a prod | `cancel-in-progress: false` | Nunca cancelar |
+          | CI matrix builds | `cancel-in-progress: true` | Solo último commit |
+          | Feature branch | `cancel-in-progress: true` | Test siempre actualizado |
+          | Scheduled tasks | `cancel-in-progress: false` | Tareas críticas |
+          
+          EOF
+          
+          cat THEORETICAL_QUESTIONS.md
+
+      - name: Upload theoretical questions
+        uses: actions/upload-artifact@v4
+        with:
+          name: theoretical-questions
+          path: THEORETICAL_QUESTIONS.md
