@@ -466,7 +466,7 @@ jobs:
           # Definido como "build-id"
           outputs:
             build-id:
-              value: ${{ jobs.build.outputs.build_id }}  # ❌ build_id (guion vs underscore)
+              value: ${{ jobs.build.outputs.build-id }}  # ✅ build-id (guion)
           
           jobs:
             build:
